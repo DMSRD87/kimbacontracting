@@ -624,10 +624,13 @@ const LS_TALLY_QUEUE='mg_tally_queue_'+CONTRACTOR_SLUG; /* per-cell offline queu
 const LS_TALLY_DEAD='mg_tally_dead_'+CONTRACTOR_SLUG; /* v4.6.3g — quarantined cells (permanent rejection). Replayed once on boot in case the server-side blocker (e.g. missing kind constraint) was since fixed. */
 const LS_TALLY_META_QUEUE='mg_tally_meta_queue_'+CONTRACTOR_SLUG; /* v4.6.4 — offline/failed mob metadata (type/desc) updates to existing count cells; flushed alongside the tally queue. */
 const ROLE_TIMEOUT_HOURS=12; /* auto-reset after 12h inactivity */
-const APP_VERSION='v4.6.73s';
+const APP_VERSION='v4.6.73v';
 /* v4.6.73r (18 Nov 2026): HOME SCREEN KNOWS ALL MY RECORDS. Craig (Knights) is three crew records on one phone; 'My jobs' only matched the one his phone picked, so Deltroit was missing. My jobs and My tallies now count every record that shares my phone number (same rule as broadcasts since 72m). Chat identity, Viewed markers and pay unchanged. */
 /* v4.6.73q (16 Nov 2026): 'Also works as' is a one-line picker - rows only for people with a second role, '+ Add a second role' opens Who / Also as. No change to data, save or pay. */
 /* v4.6.73p (16 Nov 2026): ONE PERSON, SEVERAL ROLES ON A JOB. Jamie (CJ) shears and pens the same day. crewDetails[id].extraRoles (optional) + 'Also works as' in Edit Job. The board, shed grid, ganger pick, summary and the shed-runs pay loop read any of the person's roles; shed runs are paid as the person's shed role (primary when it is one, else the first extra). pieceIds unchanged in effect (counts already paid to whoever has them). Stand fee stays primary-role only. Without extraRoles nothing changes: replay harness 0 pay differences across every job in the database. */
+/* v4.6.73v (30 Nov 2026): Back on New Job / Edit Job asks 'Leave without saving?' first; Cancel puts the history entry back. */
+/* v4.6.73u (30 Nov 2026): PHONE BACK BUTTON. Every open layer (job, schedule, new/edit job, database, SMS, broadcast, job card, job PIN) mirrors into browser history; the phone's Back closes the top layer instead of leaving the app. In-app closes pop their own entry. History depth is the count of open layers, nothing else is stored, nothing is saved differently. */
+/* v4.6.73t (28 Nov 2026): COOK TALLIES FOR LEADS. The Cook row's Day/Meals buttons were admin-only since v4.6.19a; leads set shed runs, which is the same class of pay item, so leads can now set the cook's day and meals too (Tete, Bonafide). */
 /* v4.6.73s (24 Nov 2026): READ THE BOOK. 'Read this page' under the end-of-day book photo (lead/admin, needs signal) sends the photo to the broker (/api/book/read, vision model via Vercel AI Gateway) and shows a review sheet: the page's numbers per shearer x run beside what the board holds, ⚠ where the reader was unsure, a picker for names it could not match, warnings from the page totals. Apply writes through setMobCnt - the normal cell path - only the cells the lead ticked. Counts only; nothing written until Apply; metered in book_reads. Trial 24 Nov: 20 real pages, 303 cells, 0 misread digits. Pay engine, save layer, DATA_VERSION untouched. */
 /* v4.6.73o (12 Nov 2026): SHED RUNS TO XERO BY ROLE. Shelley (Knights): classers and pressers came across as 'Shedhand HR'. Every run went out as one component. Lines now carry the role they were paid under; the Xero payload sends classer runs as classer_runs and presser runs as presser_runs, wool handlers and penners stay shed_runs; two new rows in My Database > Xero > Pay items. The broker uses the Shed staff runs item for either until it is mapped. Pay engine untouched. */
 /* v4.6.73n (12 Nov 2026): PAYG TO XERO. Teegan (Knights, 5 Nov): every payslip needed a manual tax adjustment because shearers are withheld at a flat rate. The push now sends each worker's myGang tax (sum of per-job Tax Withholding % slices, as the Pay Week report) and the %; the broker reads Xero's own PAYG and posts the difference as a manual adjustment, proven on Demo Company 12 Nov (probe Q4-Q7, pushtest). No % = Xero's tables, untouched. Dry run shows the PAYG column; result flags any payslip whose tax missed. Pay engine unchanged. */
@@ -6016,7 +6019,7 @@ const flushMobDesc=(mid,v)=>{
         const c=gc(id);if(!c)return null;
         const curD=Number(((job.cookDays||{})[id]||{})[viewDate])||0;
         const curH=Number(((job.cookHeads||{})[id]||{})[viewDate])||0;
-        const canEditCook=isAdmin; /* v4.6.19a — admin only, NOT lead */
+        const canEditCook=canEdit; /* v4.6.73t — lead or admin (was admin only since v4.6.19a) */
         const nextD=curD===0?0.5:curD===0.5?1:0;
         const glyphD=curD>=1?'\u25cf Full':curD>0?'\u00bd Half':'\u25cb None';
         const bgD=curD>=1?'var(--green)':curD>0?'var(--amber)':'var(--card2)';
@@ -11314,6 +11317,51 @@ function App(){
     if(selJobId){const current=jobs.find(j=>j.id===selJobId);if(current)dbSaveJob(current).catch(()=>{});}
     setScreen('home');setSelJobId(null);setShowSMS(false);setPreviewId(null);setJobPinPending(null);
   };
+  /* ── v4.6.73u PHONE BACK BUTTON ───────────────────────────────────────────
+     depth = how many layers are open above Home. The browser history is kept at
+     exactly that many entries above the base: open a layer -> pushState; close a
+     layer in-app -> history.go(-n) (popstate suppressed); phone Back -> popstate
+     -> close the topmost layer. Nothing but {d} is stored in history. */
+  const navDepth=(screen!=='home'?1:0)+(showNew?1:0)+(showEdit?1:0)+(showDatabase?1:0)+(showSMS?1:0)+(showBroadcast?1:0)+(previewId?1:0)+(jobPinPending?1:0);
+  const histRef=useRef({d:0,suppress:0,ready:false});
+  const closeTopRef=useRef(()=>{});
+  closeTopRef.current=()=>{
+    if(previewId){setPreviewId(null);return;}
+    if(showSMS){setShowSMS(false);return;}
+    if(showBroadcast){setShowBroadcast(false);return;}
+    if(showEdit||showNew){
+      /* a form may hold typing that is not saved; Back must not throw it away silently */
+      if(window.confirm('Leave without saving?')){ if(showEdit)setShowEdit(false); else setShowNew(false); }
+      else { const h=histRef.current; h.d+=1; try{window.history.pushState({mg:true,d:h.d},'');}catch(e){} }
+      return;
+    }
+    if(jobPinPending){setJobPinPending(null);return;}
+    if(showDatabase){setShowDatabase(false);return;}
+    if(screen!=='home'){goHome();return;}
+  };
+  useEffect(()=>{
+    try{window.history.replaceState({mg:true,d:0},'');}catch(e){}
+    histRef.current.ready=true;
+    const onPop=ev=>{
+      const h=histRef.current;
+      if(h.suppress>0){h.suppress--;return;}
+      const target=(ev.state&&ev.state.mg&&typeof ev.state.d==='number')?ev.state.d:0;
+      if(target<h.d){h.d=target;closeTopRef.current();}
+      else if(target>h.d){ /* forward gesture: nothing to re-open, stay put */ try{window.history.go(h.d-target);h.suppress++;}catch(e){} }
+    };
+    window.addEventListener('popstate',onPop);
+    return()=>window.removeEventListener('popstate',onPop);
+  },[]);
+  useEffect(()=>{
+    const h=histRef.current;if(!h.ready)return;
+    if(navDepth>h.d){
+      for(let i=h.d+1;i<=navDepth;i++){try{window.history.pushState({mg:true,d:i},'');}catch(e){}}
+      h.d=navDepth;
+    }else if(navDepth<h.d){
+      const n=h.d-navDepth;h.d=navDepth;h.suppress+=1;
+      try{window.history.go(-n);}catch(e){h.suppress-=1;}
+    }
+  },[navDepth]);
   const doCreate=async job=>{
     /* v4.6.70 — a transient marker from the creation form; never persisted */
     const sendCards=job._sendCards===true;
